@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="id">
+ <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"> 
+
+   <title>Autocomplete on Tags</title>
+
+<style>
+.editor-container { 
+  font-family: sans-serif;
+  width: 100%; 
+  max-width: 600px; 
+}
+.textarea-wrapper { 
+  position: relative; 
+  height: 300px; 
+} 
+#mainEditor, .backdrop {
+  position: absolute; 
+  top: 0; 
+  left: 0; 
+  width: 100%; 
+  height: 100%; 
+  font-family: monospace; 
+  font-size: 14px; 
+  line-height: 1.4; 
+  padding: 10px; 
+  border: 1px solid #ccc; 
+  box-sizing: border-box;
+  margin: 0; 
+  white-space: pre-wrap; 
+  word-wrap: break-word; 
+} 
+#mainEditor { 
+  background: transparent; 
+  color: black; 
+  caret-color: black; 
+  z-index: 2; 
+  resize: none; 
+} 
+.backdrop { 
+  color: transparent; 
+  z-index: 1; 
+  overflow-y: auto; 
+  background-color: white; 
+} /* Gaya Highlight */ 
+.hl { background-color: yellow; color: transparent; border-radius: 2px; } .hl-active { background-color: orange; color: transparent; }#iframeResult {
+  background-color: lightblue;
+}
+#previewContainer {
+  margin-top: 10px; 
+  border: 2px solid #333; 
+  height: 250px;
+}
+</style>
+
+<style>
+.suggestion-popup {
+    position: fixed;
+    background: white;
+    border: 1px solid #ccc;
+    box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+    display: none;
+    z-index: 10000;
+    max-height: 200px;
+    overflow-y: auto;
+    font-family: monospace;
+    min-width: 150px;
+}
+.suggestion-item {
+    padding: 8px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid #eee;
+}
+.suggestion-item:hover, .suggestion-item.active {
+    background-color: #007bff;
+    color: white;
+}
+.suggestion-item.active {
+    background-color: #007bff !important;
+    color: white !important;
+    outline: none;
+}
+</style>
+
+</head>
+<body>
+
+<div class="editor-container">
+ <div class="textarea-wrapper">
+  <div id="highlightArea" class="backdrop"></div>
+  <textarea id="mainEditor" onscroll="handleScroll()" spellcheck="false"><style>
+h1 {
+  color: brown;
+  text-align: center;
+}
+</style>
+
+<h1>DIV_textArea Editor</h1></textarea>
+    </div>
+
+    <!-- Container Preview -->
+ <div id="previewContainer"></div>
+</div>
+
+<script>
+const editor = document.getElementById('mainEditor');
+const iframe = document.createElement('iframe');
+iframe.style.width = "100%";
+iframe.style.height = "100%";
+//iframe.style.border = "none";
+iframe.setAttribute("frameborder", "0");
+iframe.setAttribute("id", "iframeResult");
+iframe.setAttribute("name", "iframeResult"); 
+iframe.setAttribute("allowfullscreen", "true"); 
+previewContainer.innerHTML = "";
+previewContainer.appendChild(iframe);
+function updatePreview() {
+  let content = editor.value;
+const doc = iframe.contentDocument || iframe.contentWindow.document; 
+  doc.open(); 
+  doc.write(content); 
+  doc.close(); 
+  syncScroll();
+}
+
+function updateAll() {
+   // renderHighlight(); 
+    updatePreview();   
+    syncScroll();
+}
+window.onload = updateAll;
+editor.oninput = updateAll;
+</script>
+
+<!-- Elemen Popup Autocomplete -->
+<div id="autocompleteMenu" class="suggestion-popup"></div>
+
+
+
+<script>
+const dictionary = {
+    tags: ['div', 'span', 'img', 'a', 'p'],
+    attributes: ['style="', 'class="', 'id="', 'src="'],
+    cssProps: ['display:', 'position:', 'width:', 'height:', 'color:', 'background:'],
+    cssValues: {
+        'display:': ['block', 'flex', 'inline-block', 'none'],
+        'position:': ['absolute', 'relative', 'fixed', 'sticky'],
+        'color:': ['red', 'blue', 'white', 'black', 'transparent']
+    }
+};
+
+
+// ===================================
+
+
+const menu = document.getElementById('autocompleteMenu');
+let selectedIndex = 0;
+let currentSuggestions = [];
+
+/* baru enter */
+let activeIndex = -1; // Melacak index item yang sedang disorot
+/* baru enter */
+
+
+
+// Variabel untuk mengingat konteks popup yang sedang aktif
+let currentContext = ""; 
+
+// Fungsi untuk memberi warna pada item yang dipilih lewat keyboard
+function updateActiveItem(items) {
+    items.forEach((item, index) => {
+        if (index === activeIndex) {
+            item.classList.add('active'); // Pastikan CSS .active sudah ada
+            item.scrollIntoView({ block: 'nearest' }); // Scroll otomatis jika daftar panjang
+        } else {
+            item.classList.remove('active');
+        }
+    });
+}
+
+editor.addEventListener('input', (e) => {
+    const text = editor.value;
+    const pos = editor.selectionStart;
+//    const char = text[pos - 1];
+  const textBefore = text.substring(0, pos); 
+    // 1. Deteksi Tag: <d...
+    const lastTagMatch = textBefore.match(/<([a-zA-Z0-9]*)$/);
+    
+    // 2. Deteksi Nilai CSS: style="... display: f... atau style="display: "
+    // Regex ini mencari apakah kursor berada setelah ":" di dalam lingkungan style
+    const lastCssValueMatch = textBefore.match(/style="[^"]*[:]\s*([a-zA-Z0-9-]*)$/);
+
+    // 3. Deteksi Properti CSS: style="w... atau style="display:block; p...
+    const lastCssPropMatch = textBefore.match(/(?:style="|;)\s*([a-zA-Z0-9-]*)$/);
+
+    // 4. Deteksi Atribut HTML: <div s... (hanya jika TIDAK di dalam kutip style)
+    // Mencari spasi yang bukan bagian dari nilai atribut
+    const lastAttrMatch = textBefore.match(/<[a-zA-Z0-9]+\s+([a-zA-Z0-9-]*)$/);
+
+    const char = text[pos - 1];
+
+
+    if (char === '>') {
+        autoCloseTag();
+        hideMenu();
+    } 
+    else if (lastTagMatch) {
+        currentContext = "tag";
+        const query = lastTagMatch[1];
+        const filtered = dictionary.tags.filter(t => t.startsWith(query));
+        showMenu(filtered, pos - query.length);
+    }
+
+    else if (lastCssValueMatch) {
+        currentContext = "cssValue";
+        const query = lastCssValueMatch[1];
+        
+        // Cari properti CSS apa yang sedang ditulis (misal: display)
+        const fullStyle = textBefore.match(/([a-zA-Z0-9-]+)\s*:\s*[a-zA-Z0-9-]*$/);
+        const propName = fullStyle ? fullStyle[1] + ":" : "";
+        
+        const list = dictionary.cssValues[propName] || [];
+        const filtered = list.filter(v => v.startsWith(query));
+        showMenu(filtered, pos - query.length);
+    }
+    else if (lastCssPropMatch) {
+        currentContext = "cssProp";
+        const query = lastCssPropMatch[1];
+        const filtered = dictionary.cssProps.filter(c => c.startsWith(query));
+        showMenu(filtered, pos - query.length);
+    }
+    else if (lastAttrMatch) {
+        currentContext = "attr";
+        const query = lastAttrMatch[1];
+        const filtered = dictionary.attributes.filter(a => a.startsWith(query));
+        showMenu(filtered, pos - query.length);
+    }
+    else {
+        hideMenu();
+    }
+
+    updateAll();
+});
+
+
+function getWordBeforeCursor(text, pos) {
+    const lines = text.substring(0, pos).split(/\n/);
+    const lastLine = lines[lines.length - 1];
+    const words = lastLine.split(/[< >]/);
+    return words[words.length - 1];
+}
+
+/* baru enter */
+function showMenu(list, replacePos) {
+    if (list.length === 0) { 
+hideMenu(); 
+return; 
+}
+    
+    replaceStartPos = replacePos;
+    currentSuggestions = list;
+    activeIndex = -1; // Reset index setiap kali menu muncul
+    menu.innerHTML = '';
+    
+    list.forEach((item, index) => {
+        const div = document.createElement('div');
+        div.className = 'suggestion-item';
+        div.id = 'suggest-item-' + index; // Beri ID untuk manipulasi CSS
+        div.innerText = item;
+        div.onclick = () => applySuggestion(item);
+        menu.appendChild(div);
+    });
+
+    const caret = getCaretCoordinates(editor, editor.selectionStart);
+    menu.style.display = 'block';
+    menu.style.left = (editor.offsetLeft + caret.left) + 'px';
+    menu.style.top = (editor.offsetTop + caret.top + 20) + 'px';
+}
+
+/* baru enter */
+
+
+
+/* */
+function applySuggestion(item) {
+    const pos = editor.selectionStart;
+    const text = editor.value;
+    
+    // Cari batas kata yang sedang diketik (ke belakang sampai ketemu spasi atau <)
+    const textBefore = text.substring(0, pos);
+    const lastSpecialChar = Math.max(textBefore.lastIndexOf('<'), textBefore.lastIndexOf(' '), textBefore.lastIndexOf('"'), textBefore.lastIndexOf(';'), textBefore.lastIndexOf(':'));
+    
+    const before = text.substring(0, lastSpecialChar + 1);
+    const after = text.substring(pos);
+    
+    // Sisipkan item baru
+    editor.value = before + item + after;
+    
+    // Atur posisi kursor
+    let newPos = before.length + item.length;
+    if (item.endsWith('="')) newPos -= 1; // Masuk ke dalam kutip
+    
+    editor.focus();
+    editor.setSelectionRange(newPos, newPos);
+    hideMenu();
+    updateAll();
+}
+
+/* ==[[[[[[[[[======== */
+
+// Tambahkan fungsi ini untuk menyaring list
+function filterSuggestions(word) {
+    // Cari list yang cocok dengan konteks (tag, attr, atau css)
+    // Jika sedang mengetik di dalam tag, filter dictionary.tags, dst.
+    const query = word.toLowerCase().replace('<', '').replace(' ', '');
+    
+    // Tentukan list mana yang sedang aktif
+    let activeList = [];
+    if (word.startsWith('<')) activeList = dictionary.tags;
+    else if (word.includes('style="')) activeList = dictionary.cssProps;
+    else activeList = dictionary.attributes;
+
+    const filtered = activeList.filter(item => item.toLowerCase().startsWith(query));
+    
+    if (filtered.length > 0) {
+        showMenu(filtered, 'filter');
+    } else {
+        hideMenu();
+    }
+}
+
+
+(function() {
+  const editor = document.getElementById("mainEditor");
+
+  const selfClosingTags = ['img', 'br', 'hr', 'input', 'meta', 'link', 'area', 'base', 'col', 'embed', 'param', 'source', 'track', 'wbr'];
+
+  editor.addEventListener("input", function(e) {
+    const value = editor.value;
+    const cursorPos = editor.selectionStart;
+
+ // ====== 1. AUTO CLOSE TAG ======
+
+    if (cursorPos > 0 && value[cursorPos - 1] === ">") {
+      const before = value.substring(0, cursorPos);
+      const after = value.substring(cursorPos);
+      const tagMatch = before.match(/<([a-zA-Z0-9]+)[^>]*>$/);
+
+      if (tagMatch) {
+        const tagName = tagMatch[1].toLowerCase();
+        const closingTag = `</${tagName}>`;
+
+        // Cek: jangan buat closing tag jika sudah ada di depan kursor
+        if (!selfClosingTags.includes(tagName) && !before.endsWith("/>") && !after.startsWith(closingTag)) {
+          editor.value = before + closingTag + after;
+          editor.selectionStart = editor.selectionEnd = cursorPos;
+        }
+      }
+    }
+
+    // ====== 2. AUTO REMOVE CLOSE TAG SAAT '>' DIHAPUS ======
+    if (e.inputType === "deleteContentBackward") {
+      const before = value.substring(0, cursorPos);
+      const after = value.substring(cursorPos);
+
+      const openTagMatch = before.match(/<([a-zA-Z0-9]+)[^>]*$/);
+      if (openTagMatch) {
+        const tagName = openTagMatch[1].toLowerCase();
+        const closingTag = `</${tagName}>`;
+
+        if (after.startsWith(closingTag)) {
+          editor.value = before + after.substring(closingTag.length);
+          editor.selectionStart = editor.selectionEnd = cursorPos;
+        }
+      }
+    }
+  });
+})();
+
+
+    document.addEventListener('click', function(event) {
+        if (menu.style.display === 'block' && !menu.contains(event.target)) {
+            hideMenu();
+        }
+    });
+
+function hideMenu() {
+        menu.style.display = 'none';
+    }
+
+// ==================================
+
+
+
+function getCaretCoordinates(element, position) {
+    const { offsetLeft, offsetTop } = element;
+    const div = document.createElement('div');
+    const style = getComputedStyle(element);
+    for (const prop of style) div.style[prop] = style[prop];
+    
+    div.style.position = 'absolute';
+    div.style.visibility = 'hidden';
+    div.style.whiteSpace = 'pre-wrap';
+    div.textContent = element.value.substring(0, position);
+    
+    const span = document.createElement('span');
+    span.textContent = element.value.substring(position) || '.';
+    div.appendChild(span);
+    document.body.appendChild(div);
+    
+    const coords = { top: span.offsetTop, left: span.offsetLeft };
+    document.body.removeChild(div);
+    return coords;
+}
+
+</script>
+
+<!--
+
+-->
+</body>
+</html>
